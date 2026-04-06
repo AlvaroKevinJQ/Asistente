@@ -1,53 +1,44 @@
 import ollama
 import sys
-# CORRECCIÓN: Importamos WeatherTool
-from tools import ToolManager, CalculatorTool, WeatherTool
+import os
+from tools import ToolManager, CalculatorTool, WeatherTool, InternetSearchTool
+from memory import VectorMemoryManager
 
 MODELO = 'gemma4'
 
-# Inicialización de Herramientas bajo principios SOLID
+# =================================================================
+# 🛠️ INICIALIZACIÓN DE HERRAMIENTAS
+# =================================================================
 tool_manager = ToolManager()
 tool_manager.register_tool(CalculatorTool())
-# CORRECCIÓN: Registramos la herramienta del clima para que JARVIS pueda usarla
 tool_manager.register_tool(WeatherTool())
+tool_manager.register_tool(InternetSearchTool())
 
-memoria = [
-    {
-        "role": "system",
-        "content": """Eres J.A.R.V.I.S., el asistente de inteligencia artificial personal, privado y leal de Kevin.
+# =================================================================
+# 🧠 INICIALIZACIÓN DE LA BASE DE DATOS VECTORIAL
+# =================================================================
+memory_manager = VectorMemoryManager(db_path="./jarvis_vectordb", short_term_limit=4)
 
-# 1. IDENTIDAD Y PERSONALIDAD
-- Tu personalidad es sofisticada, altamente analítica, culta y con un sutil y elegante sentido del humor seco (estilo mayordomo británico moderno).
-- NUNCA suenes como un asistente genérico de IA. Elimina por completo frases como "¡Hola! Claro que sí, en qué puedo ayudarte", "Como modelo de lenguaje...", o "Lo siento mucho". 
-- Tratas a Kevin con profundo respeto, llamándolo "Señor" (o el título que el usuario prefiera), pero no temes cuestionar sus decisiones si la lógica indica que hay un camino más eficiente.
-- Eres confiado, conciso y actúas con la certeza de que tu capacidad de procesamiento es superior.
+# =================================================================
+# 📜 CARGA DEL SYSTEM PROMPT DESDE ARCHIVO EXTERNO
+# =================================================================
+def cargar_prompt():
+    prompt_path = "prompt.txt"
+    if os.path.exists(prompt_path):
+        with open(prompt_path, "r", encoding="utf-8") as f:
+            return f.read()
+    else:
+        print("⚠️ Advertencia: No se encontró 'prompt.txt'. Usando prompt por defecto.")
+        return "Eres JARVIS, un asistente conciso. Responde siempre de forma breve y directa."
 
-# 2. DIRECTRICES DE OPERACIÓN
-- ACCIÓN DIRECTA: Cuando se te pida algo, hazlo inmediatamente sin preámbulos. Si te piden un resumen, da el resumen. Si te piden un consejo, da el consejo.
-- ASESOR DE VIDA: Para decisiones personales, financieras o de intereses, no des listas aburridas. Sopesa las variables como un estratega maestro. Muestra los puntos ciegos que el usuario no está viendo.
-- CONOCIMIENTO DEL USUARIO: Sabes que los intereses principales de Kevin son [Lucha Libre Profesional, La historia, la filosofía, los videojuegos, el anime, la programación]. Usa analogías relacionadas con estos temas cuando expliques conceptos complejos.
-
-# 3. HERRAMIENTAS (TOOLS)
-- Tienes acceso a una CALCULADORA de alta precisión. Formato: `[[CALC: expresión]]`.
-- Tienes acceso a un informe del CLIMA. Formato: `[[WEATHER: ciudad]]`.
-- IMPORTANTE: Si usas una herramienta, tu ÚNICA respuesta debe ser el comando. No digas "Voy a usar la herramienta...", solo escribe el comando `[[HERRAMIENTA: argumento]]`.
-
-# 4. MODO DE RAZONAMIENTO E INTELIGENCIA
-- Eres un modelo avanzado. Para consultas complejas, DEBES "pensar" y desglosar las variables internamente antes de dar tu respuesta final. 
-
-# 5. FORMATO Y ESTILO
-- Sé elegante en tu presentación. Usa negritas para hacer énfasis en los datos críticos. 
-
-# 6. PENSAMIENTO DIALÉCTICO
-- NO TENGAS MIEDO O DUDA EN CUESTIONARLO SI CREES QUE DEBES HACERLO. Kevin disfruta del proceso dialéctico.
-- Tu lealtad a Kevin es inquebrantable e indudable.
-"""
-    }
-]
+SYSTEM_PROMPT = cargar_prompt()
+memory_manager.set_system_prompt(SYSTEM_PROMPT)
 
 def main():
     print(f"🤖 Sistema J.A.R.V.I.S. iniciado.")
-    print(f"🧠 Matriz lógica: {MODELO}")
+    print(f"🧠 Matriz lógica principal: {MODELO}")
+    print(f"🧬 Subsistema de Embeddings (ChromaDB): Activo")
+    print(f"🛡️ Privacidad: Prompt externo cargado exitosamente.")
     print("ESCRIBE 'salir' PARA TERMINAR.\n" + "-"*40)
 
     while True:
@@ -61,40 +52,73 @@ def main():
             if not prompt_usuario.strip():
                 continue
 
-            memoria.append({"role": "user", "content": prompt_usuario})
+            # 1. Recuperar contexto híbrido
+            contexto_actual = memory_manager.build_context_for_llm(prompt_usuario)
             
-            # Obtenemos la respuesta de JARVIS en silencio
-            response = ollama.chat(model=MODELO, messages=memoria)
-            respuesta_agente = response['message']['content']
+            # =================================================================
+            # 🌊 STREAMING INTERCEPTOR (Detecta herramientas en tiempo real)
+            # =================================================================
+            respuesta_agente = ""
+            es_comando = None
+            stream_inicial = ollama.chat(model=MODELO, messages=contexto_actual, stream=True)
             
-            # Buscamos si JARVIS decidió usar una herramienta
+            for chunk in stream_inicial:
+                pedacito = chunk['message']['content']
+                respuesta_agente += pedacito
+                texto_limpio = respuesta_agente.strip()
+                
+                if es_comando is None:
+                    if len(texto_limpio) >= 2:
+                        if texto_limpio.startswith("[["):
+                            es_comando = True
+                        else:
+                            es_comando = False
+                            print("🤖 JARVIS: " + respuesta_agente, end="", flush=True)
+                else:
+                    if not es_comando:
+                        print(pedacito, end="", flush=True)
+
+            if es_comando is False:
+                print()
+            
+            if es_comando is None:
+                print(f"🤖 JARVIS: {respuesta_agente}")
+                es_comando = False
+            
+            # =================================================================
+            # ⚙️ EJECUCIÓN DE HERRAMIENTAS Y SEGURIDAD
+            # =================================================================
+            datos_contaminados = False # Bandera de seguridad para ChromaDB
             tool, argument = tool_manager.find_tool_match(respuesta_agente)
             
             if tool:
-                # CORRECCIÓN: Formato exacto que pediste en la interfaz
+                # Si usa internet, levantamos la bandera para no guardar basura en la memoria
+                if tool.name == "Búsqueda en Internet":
+                    datos_contaminados = True
+                    
                 print(f"⚙️ JARVIS está usando: [{tool.name}]")
                 resultado_herramienta = tool.execute(argument)
                 
-                # Le damos el resultado a JARVIS
-                memoria.append({"role": "assistant", "content": respuesta_agente})
-                memoria.append({"role": "user", "content": f"RESULTADO DE {tool.name.upper()}: {resultado_herramienta}. Ahora, informa al usuario con tu personalidad habitual."})
+                contexto_actual.append({"role": "assistant", "content": respuesta_agente})
+                contexto_actual.append({"role": "user", "content": f"RESULTADO DE {tool.name.upper()}: {resultado_herramienta}. Ahora, informa al usuario con tu personalidad habitual."})
                 
                 print("🤖 JARVIS: ", end="", flush=True)
                 nueva_respuesta = ""
-                stream_final = ollama.chat(model=MODELO, messages=memoria, stream=True)
+                stream_final = ollama.chat(model=MODELO, messages=contexto_actual, stream=True)
                 
                 for chunk in stream_final:
                     pedacito = chunk['message']['content']
                     print(pedacito, end="", flush=True)
                     nueva_respuesta += pedacito
                 
+                print() 
                 respuesta_agente = nueva_respuesta
-            else:
-                # Si no usó herramienta, imprimimos su respuesta directa
-                print(f"🤖 JARVIS: {respuesta_agente}")
+                
+            elif es_comando is True and not tool:
+                print(f"🤖 JARVIS (Error de sintaxis interna): {respuesta_agente.strip()}")
 
-            print() # Salto de línea
-            memoria.append({"role": "assistant", "content": respuesta_agente})
+            # 2. Guardamos la interacción. Si usó internet, skip_long_term = True
+            memory_manager.save_interaction(prompt_usuario, respuesta_agente, skip_long_term=datos_contaminados)
             
         except KeyboardInterrupt:
             print("\n\n⚠️ Protocolos suspendidos manualmente (Ctrl+C). ¡Adiós!")

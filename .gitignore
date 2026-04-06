@@ -1,0 +1,12 @@
+# Bases de datos y recuerdos
+jarvis_vectordb/
+jarvis_memory.json
+
+# Archivos de configuración y prompts personales
+prompt.txt
+
+# Archivos temporales de Python
+__pycache__/
+*.pyc
+
+security_tests
